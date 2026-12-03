@@ -143,13 +143,32 @@ Casos de teste (`samples/`, todos sintéticos — ver seção 6):
 ```
 src/leiturista/
 ├── inference.py      # pipeline det+rec+TrOCR (MeterOCR) — o "modelo"
-├── service.py         # ESTE serviço: envelopa MeterOCR num endpoint BentoML
-├── cli.py, data.py, train.py, eval.py, artifacts.py  # pipeline de treino/avaliação (fora do escopo desta nota)
-├── distribuidora.py   # import do lote real de campo (dados não versionados)
-app/app.py              # demo Streamlit (fora do escopo desta nota — front-end)
-scripts/gen_sample_images.py  # gera samples/*.png sintéticos
-samples/                # imagens/CSV de exemplo, sem dado real
-docs/                   # decisões e achados datados
+├── service.py        # serviço BentoML: envelopa MeterOCR num endpoint /predict
+├── ocorrencias.py    # catálogo de notas e regras de coerência foto <-> ocorrência
+├── models.py         # resolução de device (CUDA / DirectML / MPS / CPU)
+├── cli.py, data.py, train.py, eval.py, artifacts.py  # pipeline de treino/avaliação
+├── distribuidora.py  # import do lote real de campo (dados não versionados)
+app/
+├── app.py            # demo Streamlit
+└── monitor.py        # dashboard operacional de triagem em lote (semáforo + latência)
+scripts/              # geração de samples, diagnósticos de detecção e avaliações
+samples/              # imagens/CSV de exemplo, sem dado real
+docs/                 # decisões, benchmarks e artigos/relatórios do projeto
+```
+
+### Fechamento do ciclo atual — Triagem Contextual e Refinamentos de Inferência
+
+Além do endpoint BentoML (`/predict`), o ciclo atual consolida a camada operacional de auditoria e melhorias na extração:
+
+- **Monitor Operacional (`app/monitor.py`)**: dashboard Streamlit para rodar inferência em lote, medir latência por estágio (`Det`, `TrOCR`, `PP-OCRv6`, `Rotação`), comparar leitura/serial extraídos com o sistema de campo (`BaseExtracao_*.csv`) e classificar automaticamente em 3 níveis (**Verde**, **Amarelo**, **Vermelho**) com limiar configurável (`CONF_VERDE = 0.80`).
+- **Coerência Foto × Ocorrência (`src/leiturista/ocorrencias.py`)**: distingue fotos de leitura regular de evidências de impedimento/ausência (ex.: casa fechada ou acesso bloqueado), evitando falsos críticos quando não há medidor visível na nota correspondente.
+- **Heurística Geométrica e Numérica (`src/leiturista/inference.py`)**: filtro numérico (`_is_mostly_digits_or_numbers`) para impedir substituição indevida de texto não numérico e ranqueamento por altura, proporção (*aspect ratio*) e posição vertical para separar o visor de consumo do número de série do medidor.
+- **Scripts de Diagnóstico e Estudo (`scripts/`, `docs/sbti_artigo/`)**: scripts de avaliação de amostras, varredura de limiares (*sweep*) e consolidação dos resultados de benchmark do projeto.
+
+Para rodar o monitor operacional localmente:
+
+```bash
+uv run streamlit run app/monitor.py
 ```
 
 ## 6. Dados do cliente

@@ -62,7 +62,7 @@ DET_MIN_SIZE = 3
 REC_IMG_H = 48
 REC_MAX_W = 3200
 
-# Mapa de substituição de confusões clássicas de OCR em dígitos
+# Mapa restrito de confusões clássicas de OCR em dígitos (apenas letras que parecem números)
 _OCR_CHAR_TO_DIGIT = str.maketrans({
     "O": "0", "o": "0", "D": "0", "Q": "0",
     "I": "1", "i": "1", "l": "1", "|": "1", "!": "1", "[": "1", "]": "1",
@@ -76,9 +76,18 @@ _OCR_CHAR_TO_DIGIT = str.maketrans({
     "g": "9", "q": "9",
 })
 
+def _is_mostly_digits_or_numbers(text: str) -> bool:
+    """Verifica se o texto original já é majoritariamente numérico."""
+    t_clean = re.sub(r"[\s\.\-/:_]", "", text)
+    if not t_clean:
+        return False
+    raw_digits = sum(1 for c in t_clean if c.isdigit())
+    # Deve conter pelo menos 1 dígito real e pelo menos 40% de dígitos reais nativos
+    return raw_digits >= 1 and (raw_digits / len(t_clean)) >= 0.40
+
 def _ocr_to_digits(text: str) -> str:
-    """Mapeia letras confundidas com números pelo OCR e extrai apenas os dígitos."""
-    if not text:
+    """Mapeia letras confundidas com números apenas quando o texto é plausivelmente numérico."""
+    if not text or not _is_mostly_digits_or_numbers(text):
         return ""
     return re.sub(r"\D", "", text.translate(_OCR_CHAR_TO_DIGIT))
 
@@ -415,15 +424,35 @@ class MeterOCR:
 
         pool = [b for b in readings if pure_digits(b)] or readings
 
-        # O display tem tipicamente 4 a 6 dígitos e fica mais no topo (menor y) que a placa
+        # O display tem tipicamente 4 a 6 dígitos grandes (altura >= 18px)
+        # e fica preferencialmente na metade superior/central do medidor (menor y).
         def reading_priority(b: Box) -> tuple:
             d = MeterOCR._digits(b.text)
             d_len = len(d)
             # Faixa ideal para display: 4 a 6 dígitos
-            ideal = 2.0 if 4 <= d_len <= 6 else (1.0 if d_len == 3 else 0.0)
+            digit_score = 3.0 if 4 <= d_len <= 6 else (1.5 if d_len == 3 else 0.5)
+
+            # Altura da caixa: visores têm dígitos grandes. Caixas minúsculas (<16px) são carcaça/specs.
+            h = float(b.quad[:, 1].max() - b.quad[:, 1].min())
+            w = float(b.quad[:, 0].max() - b.quad[:, 0].min())
+            if h < 14.0:
+                height_score = 0.1  # penaliza fortemente texto minúsculo de carcaça
+            elif h < 20.0:
+                height_score = 1.0
+            elif h <= 65.0:
+                height_score = 2.5  # faixa mais comum de visores
+            else:
+                height_score = 1.8
+
+            # Aspect ratio: visor de 4-6 dígitos é horizontal (w/h entre 1.8 e 6.0)
+            ar = w / max(h, 1.0)
+            ar_score = 1.5 if (1.8 <= ar <= 6.0) else (0.8 if (1.2 <= ar <= 8.0) else 0.2)
+
             y_center = float(b.quad[:, 1].mean())
-            # Prioriza: faixa ideal de dígitos, confiança, e menor y (mais acima)
-            return (ideal, b.conf, -y_center)
+
+            # Combinação: prioriza dígitos ideais, altura do visor, proporção, confiança e posição superior
+            score_geom = digit_score * height_score * ar_score * (0.5 + 0.5 * b.conf)
+            return (score_geom, -y_center)
 
         return max(pool, key=reading_priority)
 
@@ -547,21 +576,43 @@ class MeterOCR:
 
         # Seleção do serial (não pode ser a mesma caixa da leitura):
         serial_cands = [b for b in boxes if b.field == "serial" and b != reading_box]
-        # Fallback: caixas numéricas longas (7 a 14 dígitos) que não sejam a leitura nem especificações
+        # Fallback: caixas numéricas longas (6 a 14 dígitos) que não sejam a leitura nem especificações
         if not serial_cands:
             serial_cands = [
                 b for b in boxes
                 if b != reading_box
-                and 7 <= len(self._digits(b.text)) <= 14
+                and 6 <= len(self._digits(b.text)) <= 14
                 and not ELEC_SPEC_RE.search(b.text)
             ]
 
+        reading_y = float(reading_box.quad[:, 1].mean()) if reading_box else 0.0
+
         def serial_priority(b: Box) -> tuple:
-            d_len = len(self._digits(b.text))
-            ideal = 2.0 if 7 <= d_len <= 11 else 1.0
+            d = self._digits(b.text)
+            d_len = len(d)
+            # Prefixos explícitos (Nº, SN, SERIAL) são fortíssimos indicadores de serial
+            has_prefix = 2.5 if SERIAL_PREFIX_RE.search(b.text) else 1.0
+
+            # Tamanhos típicos de medidor de energia no Brasil: 8 a 10 dígitos
+            if 8 <= d_len <= 10:
+                digit_score = 3.0
+            elif 7 <= d_len <= 12:
+                digit_score = 2.0
+            elif d_len >= 6:
+                digit_score = 1.0
+            else:
+                digit_score = 0.2
+
+            # Altura da caixa: seriais não são minúsculos (h >= 10px) nem gigantescos (>60px)
+            h = float(b.quad[:, 1].max() - b.quad[:, 1].min())
+            height_score = 1.5 if (10.0 <= h <= 45.0) else (0.5 if h < 9.0 else 0.9)
+
             y_center = float(b.quad[:, 1].mean())
-            # O serial/código de barras fica abaixo do display (maior y)
-            return (ideal, b.conf, y_center)
+            # O serial/código de barras normalmente fica abaixo do visor
+            pos_bonus = 1.3 if (y_center > reading_y) else 0.8
+
+            total_score = has_prefix * digit_score * height_score * pos_bonus * (0.5 + 0.5 * b.conf)
+            return (total_score, y_center)
 
         serial_box = max(serial_cands, key=serial_priority) if serial_cands else None
         serial = None

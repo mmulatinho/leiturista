@@ -44,7 +44,7 @@ st.set_page_config(
 # Vermelho: sem leitura ou explicitamente ilegível     → rejeição com 1 clique
 # Amarelo: qualquer caso intermediário                 → revisão humana completa
 
-CONF_VERDE = 0.55       # limiar mínimo de confiança para o bucket verde
+CONF_VERDE = 0.80       # limiar mínimo de confiança para o bucket verde
 CONF_VERMELHO = 0.0     # confiança = 0 e sem leitura → vermelho
 FOTOS_DIR_DEFAULT = Path(os.environ.get("LEITURISTA_FOTOS_DIR", "samples"))
 
@@ -298,7 +298,7 @@ with st.sidebar:
 
     limite = st.slider(
         "Limite de fotos",
-        min_value=1, max_value=500, value=50, step=10,
+        min_value=0, max_value=1000, value=50, step=5,
         help="Processa no máximo N fotos (útil para inspeção rápida).",
     )
 
@@ -534,8 +534,12 @@ galeria = [r for r in resultados if r["bucket_atual"] == bucket_filtro]
 if not galeria:
     st.info(f"Nenhuma foto neste bucket.")
 else:
-    max_galeria = st.slider("Fotos na galeria", 4, min(50, len(galeria)), min(12, len(galeria)), 4)
-    galeria_exibida = galeria[:max_galeria]
+    if len(galeria) <= 4:
+        galeria_exibida = galeria
+        max_galeria = len(galeria)
+    else:
+        max_galeria = st.slider("Fotos na galeria", min_value=4, max_value=min(50, len(galeria)), value=min(12, len(galeria)), step=4)
+        galeria_exibida = galeria[:max_galeria]
 
     colunas = st.columns(4)
     for i, r in enumerate(galeria_exibida):
